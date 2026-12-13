@@ -1,0 +1,17 @@
+[package]
+name = "focusscore-cpal"
+version.workspace = true
+description = "Plays focusscore on the system's audio output through cpal (macOS, Linux, Windows, Android): for native apps and game engines."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+focusscore.workspace = true
+cpal.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "focusscore-testkit"
+version.workspace = true
+description = "The conformance suite of focusscore's Performer port: run it on any performer, the reference one or your own."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+focusscore-core.workspace = true
+
+[lints]
+workspace = true

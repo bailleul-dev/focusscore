@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/bailleul-dev/focusscore"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+cpal = "0.18"
+
+focusscore-core = { path = "crates/core" }
+focusscore-performer = { path = "crates/performer" }
+focusscore = { path = "crates/focusscore" }
+focusscore-testkit = { path = "crates/testkit" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The synthesiser is about 20× slower unoptimized: tests would take minutes.
+[profile.dev.package.focusscore-core]
+opt-level = 3
+[profile.dev.package.focusscore-performer]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1

@@ -1,0 +1,4 @@
+module FocusScoreFFI {
+    header "focusscore.h"
+    export *
+}

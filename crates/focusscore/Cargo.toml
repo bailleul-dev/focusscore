@@ -1,0 +1,20 @@
+[package]
+name = "focusscore"
+version.workspace = true
+description = "A sound to work by, composed and played on the spot: music or brown noise, endless or as a pomodoro, with a binaural beat for headphones. The composer and the reference performer behind one small type."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+focusscore-core.workspace = true
+focusscore-performer.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

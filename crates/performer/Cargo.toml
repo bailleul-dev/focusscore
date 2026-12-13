@@ -1,0 +1,18 @@
+[package]
+name = "focusscore-performer"
+version.workspace = true
+description = "The reference Performer: plays focusscore's MIDI 2.0 score as 48 kHz stereo, block after block, at a fixed level. Pure: no I/O, no async."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+focusscore-core.workspace = true
+
+[dev-dependencies]
+focusscore-testkit.workspace = true
+
+[lints]
+workspace = true
