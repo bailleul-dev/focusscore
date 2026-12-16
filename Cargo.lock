@@ -141,7 +141,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "focusscore"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "focusscore-core",
  "focusscore-performer",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "focusscore-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "focusscore-cpal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "focusscore",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "focusscore-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "focusscore",
  "serde_json",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "focusscore-performer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "focusscore-core",
  "focusscore-testkit",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "focusscore-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "focusscore-core",
 ]

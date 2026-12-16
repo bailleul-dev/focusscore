@@ -1,6 +1,6 @@
 {
   "name": "focusscore",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A sound to work by, composed and played in the browser: focusscore's WebAssembly module in an AudioWorklet.",
   "license": "MIT",
   "type": "module",
