@@ -1,6 +1,6 @@
 # What the sound aims at
 
-The code names two kinds of rules. **F1–F8** are invariants: each has a test
+The code names two kinds of rules. **F1–F9** are invariants: each has a test
 that names it. **C1–C28** are targets drawn from the research the composer
 was built on; each comment that cites one says where the code honours it.
 The degree says how sure we are: *established* (measured, agreed),
@@ -18,6 +18,7 @@ comparing by ear).
 | F6 | Composing by blocks changes nothing: a span's score is the same, cut into blocks of any size or composed at once. |
 | F7 | The sound is continuous from one block to the next: no jump in level, no click where they meet. |
 | F8 | A pomodoro's markers are those of F1, in order and at the same instants, and a bell rings at each marker after the first. |
+| F9 | A coherence guides the breath from its third breath on: in over 4 s, out over 6 s, every 10 s without drift. No other ambiance does. |
 
 F4 belonged to a server that rendered files, and is gone.
 

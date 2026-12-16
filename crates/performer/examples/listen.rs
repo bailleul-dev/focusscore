@@ -1,7 +1,7 @@
 //! Writes a sound to work by to a WAV file, to listen to it.
 //!
 //! `cargo run --release -p focusscore-performer --example listen -- OUT.wav
-//! [music|brown] [endless|pomodoro] [beat] [SECONDS] [SKIP_SECONDS]`
+//! [music|brown|coherence|meditation|hypnosis|sleep] [endless|pomodoro] [beat] [SECONDS] [SKIP_SECONDS]`
 
 use std::io::Write;
 
@@ -19,11 +19,16 @@ fn main() -> std::io::Result<()> {
     let skip = numbers.get(1).copied().unwrap_or(0.0);
     let request = FocusRequest {
         seed: 1,
-        ambiance: if has("brown") {
-            Ambiance::Brown
-        } else {
-            Ambiance::Music
-        },
+        ambiance: [
+            ("brown", Ambiance::Brown),
+            ("coherence", Ambiance::Coherence),
+            ("meditation", Ambiance::Meditation),
+            ("hypnosis", Ambiance::Hypnosis),
+            ("sleep", Ambiance::Sleep),
+        ]
+        .into_iter()
+        .find(|(word, _)| has(word))
+        .map_or(Ambiance::Music, |(_, ambiance)| ambiance),
         pomodoro: has("pomodoro"),
         beat: has("beat"),
     };

@@ -1,6 +1,7 @@
-//! A sound to work by: no voice, an ambiance (the composer's
-//! music, or brown noise), endless or as a pomodoro, with a binaural beat on
-//! headphones only.
+//! A sound alone, without a voice: an ambiance (the composer's music, to work
+//! by, to breathe, to meditate, for hypnosis or to fall asleep, or brown
+//! noise), endless, or as a pomodoro when it is one to work by, with a
+//! binaural beat on headphones only.
 //!
 //! - **Endless**: an hour that loops without a seam (F2). The ambiance is
 //!   played a little longer than the hour; its last [`SEAM_SECONDS`] are
@@ -25,8 +26,10 @@ use super::compose::{self, Practice, Request};
 use super::dsp::{LowPass, Noise, db, rise};
 use super::pcm::SESSION_RATE;
 use super::random::Rng;
-use super::score::{BEAT_HZ as BEAT_RANGE, CARRIER_HZ as CARRIER_RANGE, Listening, ScoreError};
-use super::synth::{MUSIC_RMS_DB, Renderer};
+use super::score::{
+    BEAT_HZ as BEAT_RANGE, Beat, CARRIER_HZ as CARRIER_RANGE, Listening, ScoreError,
+};
+use super::synth::{GUIDED_DB, MUSIC_RMS_DB, Renderer};
 
 /// What plays under the work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -36,6 +39,102 @@ pub enum Ambiance {
     Music,
     /// Brown noise, alone.
     Brown,
+    /// Music for cardiac coherence, its breath guided: in 4 s, out 6 s (F9).
+    Coherence,
+    /// Music to meditate to.
+    Meditation,
+    /// Music for hypnosis.
+    Hypnosis,
+    /// Music to fall asleep to.
+    Sleep,
+}
+
+impl Ambiance {
+    /// Every ambiance, in the order of their codes.
+    pub const ALL: [Self; 6] = [
+        Self::Music,
+        Self::Brown,
+        Self::Coherence,
+        Self::Meditation,
+        Self::Hypnosis,
+        Self::Sleep,
+    ];
+
+    /// Its stable number, for hosts that pass numbers.
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Music => 0,
+            Self::Brown => 1,
+            Self::Coherence => 2,
+            Self::Meditation => 3,
+            Self::Hypnosis => 4,
+            Self::Sleep => 5,
+        }
+    }
+
+    /// The ambiance of a number.
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.code() == code)
+    }
+
+    /// Whether it is made to work by: only then can it be a pomodoro.
+    pub fn is_for_work(self) -> bool {
+        matches!(self, Self::Music | Self::Brown)
+    }
+
+    /// What its music is composed for; `None` for noise.
+    pub fn practice(self) -> Option<Practice> {
+        match self {
+            Self::Music => Some(Practice::Focus),
+            Self::Brown => None,
+            Self::Coherence => Some(Practice::Coherence),
+            Self::Meditation => Some(Practice::Meditation),
+            Self::Hypnosis => Some(Practice::Hypnosis),
+            Self::Sleep => Some(Practice::Sleep),
+        }
+    }
+
+    /// The tension it stays at: steady and moderate to work by, the guided
+    /// sessions' floor otherwise.
+    pub fn tension(self) -> f64 {
+        if self.is_for_work() {
+            TENSION
+        } else {
+            Phase::Work.target().1
+        }
+    }
+
+    /// Its beat on headphones, Hz (S1): the practice's floor.
+    pub fn beat_hz(self) -> f64 {
+        self.practice().map_or(BEAT_HZ, |p| p.beat_band().1)
+    }
+
+    /// The arc of `seconds` of it played live: steady to work by; otherwise
+    /// it settles from light to deep over [`SETTLE_SECONDS`], then stays.
+    pub fn arc(self, seconds: f64) -> Arc {
+        if self.is_for_work() {
+            return arc(seconds);
+        }
+        let floor = self.tension();
+        Arc {
+            sections: vec![
+                Section {
+                    phase: Phase::Induction,
+                    start: 0.0,
+                    end: SETTLE_SECONDS,
+                    tension_from: Phase::Induction.target().0,
+                    tension_to: floor,
+                },
+                Section {
+                    phase: Phase::Work,
+                    start: SETTLE_SECONDS,
+                    end: seconds.max(SETTLE_SECONDS + 1.0),
+                    tension_from: floor,
+                    tension_to: floor,
+                },
+            ],
+        }
+    }
 }
 
 /// What a block of the sound is for.
@@ -68,13 +167,24 @@ pub struct Block {
 pub struct FocusRequest {
     /// Every random choice comes from it.
     pub seed: u64,
-    /// Music or brown noise.
+    /// What plays: music for one use or another, or brown noise.
     pub ambiance: Ambiance,
-    /// A pomodoro, or endless.
+    /// A pomodoro, or endless. Only an ambiance to work by can be one: see
+    /// [`FocusRequest::rounds`].
     pub pomodoro: bool,
     /// A binaural beat, for headphones (F3).
     pub beat: bool,
 }
+
+impl FocusRequest {
+    /// Whether it is a pomodoro: asked for, and an ambiance to work by.
+    pub fn rounds(&self) -> bool {
+        self.pomodoro && self.ambiance.is_for_work()
+    }
+}
+
+/// How long an ambiance that is not to work by takes to settle, seconds.
+pub const SETTLE_SECONDS: f64 = 5.0 * 60.0;
 
 /// The hour an endless sound loops over, seconds.
 pub const LOOP_SECONDS: f64 = 3_600.0;
@@ -157,13 +267,18 @@ pub fn seconds(pomodoro: bool) -> f64 {
 
 /// The arc the composer is given: one steady section of work.
 pub fn arc(seconds: f64) -> Arc {
+    steady(seconds, TENSION)
+}
+
+/// One section at one tension.
+fn steady(seconds: f64, tension: f64) -> Arc {
     Arc {
         sections: vec![Section {
             phase: Phase::Work,
             start: 0.0,
             end: seconds,
-            tension_from: TENSION,
-            tension_to: TENSION,
+            tension_from: tension,
+            tension_to: tension,
         }],
     }
 }
@@ -308,19 +423,16 @@ pub fn bell(dt: f64) -> f64 {
     BELL_LEVEL * attack * sum / 1.87
 }
 
-/// The beat's two tones at frame `n`, from frame 0 so that a loop holds them
-/// (F2): whole cycles in [`LOOP_SECONDS`].
-fn beat(n: u64) -> (f64, f64) {
+/// The two tones of a beat of `hz` at frame `n`, from frame 0 so that a loop
+/// holds them (F2): whole cycles in [`LOOP_SECONDS`].
+fn beat(n: u64, hz: f64) -> (f64, f64) {
     let rate = u64::from(SESSION_RATE);
     let tone = |hz: f64| {
-        // Integer hertz times whole seconds: the phase is exact at a loop.
-        let cycles = (hz * (n % rate) as f64) / rate as f64;
+        // Half hertz times two whole seconds: the phase is exact at a loop.
+        let cycles = (hz * (n % (2 * rate)) as f64) / rate as f64;
         (2.0 * PI * cycles.fract()).sin()
     };
-    (
-        tone(CARRIER_HZ - BEAT_HZ / 2.0),
-        tone(CARRIER_HZ + BEAT_HZ / 2.0),
-    )
+    (tone(CARRIER_HZ - hz / 2.0), tone(CARRIER_HZ + hz / 2.0))
 }
 
 /// The beat's amplitude: [`BEAT_UNDER_DB`] under the design level, as RMS.
@@ -339,32 +451,40 @@ pub fn play(
     mut sink: impl FnMut(&[f32], &[f32]),
 ) -> Result<(), ScoreError> {
     let rate = f64::from(SESSION_RATE);
-    let total = seconds(request.pomodoro);
+    let pomodoro = request.rounds();
+    let total = seconds(pomodoro);
     let frames = (total * rate).round() as usize;
-    let seam = if request.pomodoro {
+    let seam = if pomodoro {
         0
     } else {
         (SEAM_SECONDS * rate).round() as usize
     };
     // The music is composed long enough to skip its fade-in and stop before
     // its fade-out, the seam included; a pomodoro keeps its own fades.
-    let score = match request.ambiance {
-        Ambiance::Music => {
-            let length = if request.pomodoro {
+    let score = match request.ambiance.practice() {
+        Some(practice) => {
+            let length = if pomodoro {
                 total
             } else {
                 total + SEAM_SECONDS + 2.0 * MARGIN_SECONDS
             };
-            Some(compose::compose(&Request {
+            // Steady from one end to the other: the file loops.
+            let mut score = compose::compose(&Request {
                 seed: request.seed,
                 listening: Listening::Speaker,
-                practice: Practice::Focus,
-                arc: arc(length),
+                practice,
+                arc: steady(length, request.ambiance.tension()),
                 speech: Vec::new(),
                 mode: None,
-            })?)
+            })?;
+            // The beat is laid over it here, on headphones only (F3), and
+            // the fades stay within the margins, whatever the practice.
+            score.beat = Beat::None;
+            score.fade_in = score.fade_in.min(MARGIN_SECONDS);
+            score.fade_out = score.fade_out.min(MARGIN_SECONDS);
+            Some(score)
         }
-        Ambiance::Brown => None,
+        None => None,
     };
     let mut source = match &score {
         Some(score) => Source::Music(Box::new(Renderer::new(score))),
@@ -373,7 +493,7 @@ pub fn play(
     const CHUNK: usize = 4_800;
     let mut left = vec![0.0f32; CHUNK];
     let mut right = vec![0.0f32; CHUNK];
-    if !request.pomodoro && score.is_some() {
+    if !pomodoro && score.is_some() {
         let mut skip = (MARGIN_SECONDS * rate).round() as usize;
         while skip > 0 {
             let n = skip.min(CHUNK);
@@ -385,15 +505,22 @@ pub fn play(
     let mut head = (vec![0.0f32; seam], vec![0.0f32; seam]);
     source.fill(&mut head.0, &mut head.1);
 
-    let blocks = blocks(request.pomodoro);
+    let blocks = blocks(pomodoro);
     let rings = bells(&blocks);
-    let amplitude = request.beat.then(beat_amplitude);
+    let beat = request
+        .beat
+        .then(|| (request.ambiance.beat_hz(), beat_amplitude()));
     let mut out = Finisher {
-        pomodoro: request.pomodoro,
+        pomodoro,
         total,
         blocks: &blocks,
         rings: &rings,
-        beat: amplitude,
+        gain: if request.ambiance == Ambiance::Coherence {
+            db(GUIDED_DB)
+        } else {
+            1.0
+        },
+        beat,
         frame: 0,
         left: Vec::with_capacity(CHUNK),
         right: Vec::with_capacity(CHUNK),
@@ -430,7 +557,10 @@ struct Finisher<'a> {
     total: f64,
     blocks: &'a [Block],
     rings: &'a [f64],
-    beat: Option<f64>,
+    /// The ambiance's own level.
+    gain: f64,
+    /// The beat's frequency and its amplitude.
+    beat: Option<(f64, f64)>,
     frame: u64,
     left: Vec<f32>,
     right: Vec<f32>,
@@ -443,7 +573,7 @@ impl Finisher<'_> {
         self.right.clear();
         for (l, r) in left.iter().zip(right) {
             let t = self.frame as f64 / rate;
-            let (mut l, mut r) = (f64::from(*l), f64::from(*r));
+            let (mut l, mut r) = (f64::from(*l) * self.gain, f64::from(*r) * self.gain);
             if self.pomodoro {
                 let fade = rise((t / FADE_IN_SECONDS).min(1.0))
                     * rise(((self.total - t) / FADE_OUT_SECONDS).clamp(0.0, 1.0));
@@ -454,8 +584,8 @@ impl Finisher<'_> {
                 l += ring;
                 r += ring;
             }
-            if let Some(amplitude) = self.beat {
-                let (low, high) = beat(self.frame);
+            if let Some((hz, amplitude)) = self.beat {
+                let (low, high) = beat(self.frame, hz);
                 // A pomodoro brings the beat in and out; a loop never stops it.
                 let fade = if self.pomodoro {
                     rise((t / 10.0).min(1.0))
@@ -475,9 +605,12 @@ impl Finisher<'_> {
     }
 }
 
-/// Whether the beat stays within S1: its frequency and carrier in bounds.
+/// Whether every beat stays within S1: its frequency and carrier in bounds.
 pub fn beat_in_bounds() -> bool {
-    BEAT_RANGE.contains(&BEAT_HZ) && CARRIER_RANGE.contains(&CARRIER_HZ)
+    Ambiance::ALL
+        .into_iter()
+        .all(|a| BEAT_RANGE.contains(&a.beat_hz()))
+        && CARRIER_RANGE.contains(&CARRIER_HZ)
 }
 
 #[cfg(test)]
@@ -537,10 +670,13 @@ mod tests {
         assert!(beat_in_bounds());
         let rate = u64::from(SESSION_RATE);
         let loop_frames = (LOOP_SECONDS as u64) * rate;
-        for n in [0, 1, 17, 4_799] {
-            let (a, b) = beat(n);
-            let (c, d) = beat(n + loop_frames);
-            assert!((a - c).abs() < 1e-9 && (b - d).abs() < 1e-9, "frame {n}");
+        for ambiance in Ambiance::ALL {
+            let hz = ambiance.beat_hz();
+            for n in [0, 1, 17, 4_799, rate + 5] {
+                let (a, b) = beat(n, hz);
+                let (c, d) = beat(n + loop_frames, hz);
+                assert!((a - c).abs() < 1e-9 && (b - d).abs() < 1e-9, "frame {n}");
+            }
         }
         // One tone per ear, 14 Hz apart.
         assert_eq!(
@@ -592,7 +728,7 @@ mod tests {
 
     #[test]
     fn f2_an_endless_sound_loops_without_a_seam() {
-        for ambiance in [Ambiance::Brown, Ambiance::Music] {
+        for ambiance in Ambiance::ALL {
             let request = FocusRequest {
                 seed: 7,
                 ambiance,
@@ -601,11 +737,11 @@ mod tests {
             };
             let (l, r) = played(&request);
             assert_eq!(l.len(), (LOOP_SECONDS * 48_000.0) as usize, "{ambiance:?}");
-            // Around the loop point: the last second and the first one, as
+            // Around the loop point: the last breath and the first one, as
             // they are heard back to back, stay at one level and never jump.
             let second = 48_000;
-            let end = rms(&l[l.len() - second..]);
-            let start = rms(&l[..second]);
+            let end = rms(&l[l.len() - 10 * second..]);
+            let start = rms(&l[..10 * second]);
             assert!(
                 (20.0 * (end / start).log10()).abs() < 3.0,
                 "{ambiance:?}: {end} vs {start}"

@@ -491,7 +491,7 @@ impl<'a> Renderer<'a> {
 
 /// A bell of the breath guide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Bell {
+pub enum Bell {
     /// The inhale starts: a small bright bell, the tonic up high.
     In,
     /// The exhale starts: a letting go more than a signal, a low, round,
@@ -531,11 +531,25 @@ impl Bell {
     }
 
     /// How much of it is heard dry, the rest through its room.
-    fn dry(self) -> f32 {
+    pub fn dry(self) -> f32 {
         match self {
             Bell::In => 0.35,
             Bell::Out => 0.12,
         }
+    }
+
+    /// The bell at `f` Hz, `age` seconds after it starts, at its own level.
+    pub fn ring(self, f: f64, age: f64) -> f64 {
+        // Never a click: a 4 ms strike, or an 80 ms swell.
+        let touch = 0.5 - 0.5 * (PI * (age / self.touch()).min(1.0)).cos();
+        let ring: f64 = self
+            .partials()
+            .iter()
+            .map(|(ratio, level, decay)| {
+                level * (-age / decay).exp() * (2.0 * PI * f * ratio * age).sin()
+            })
+            .sum();
+        BELL_GAIN * self.level() * touch * ring
     }
 }
 
@@ -543,7 +557,7 @@ impl Bell {
 const BELL_GAIN: f64 = 0.09;
 
 /// How long a bell is played, seconds: its longest decay several times.
-const BELL_SECONDS: f64 = 9.0;
+pub const BELL_SECONDS: f64 = 9.0;
 
 /// The breath guide's bells: one as each inhale starts, another as each
 /// exhale starts, over every whole breath of the pacer, mostly heard
@@ -598,13 +612,7 @@ impl Bells {
         let (mut wet, mut near) = (0.0f32, 0.0f32);
         for &(at, bell, f) in &self.active {
             let age = (frame - at) as f64 / rate;
-            // Never a click: a 4 ms strike, or an 80 ms swell.
-            let touch = 0.5 - 0.5 * (PI * (age / bell.touch()).min(1.0)).cos();
-            let mut ring = 0.0;
-            for &(ratio, level, decay) in bell.partials() {
-                ring += level * (-age / decay).exp() * (2.0 * PI * f * ratio * age).sin();
-            }
-            let v = (BELL_GAIN * bell.level() * touch * ring) as f32;
+            let v = bell.ring(f, age) as f32;
             wet += v;
             near += bell.dry() * v;
         }
@@ -625,7 +633,7 @@ fn exhale_bell_hz(score: &Score) -> f64 {
 }
 
 /// The note of pitch class `pc` at or just above `low`.
-fn note_of(pc: u8, low: Midi) -> Midi {
+pub fn note_of(pc: u8, low: Midi) -> Midi {
     (low..low.saturating_add(12))
         .find(|n| pitch_class(*n) == pc % 12)
         .unwrap_or(low)
@@ -633,10 +641,14 @@ fn note_of(pc: u8, low: Midi) -> Midi {
 
 /// The breath guide's level when the lungs are full: heard
 /// clearly over the music, never over the voice.
-const GUIDE_GAIN: f64 = 0.25;
+pub const GUIDE_GAIN: f64 = 0.25;
+
+/// How much a sound alone steps back while it guides the breath, dB: the
+/// guide adds to the music, and one ambiance is as loud as another.
+pub const GUIDED_DB: f64 = -3.5;
 
 /// The breath guide's colour, Hz: its low-pass empty and full.
-const GUIDE_CUTOFF: (f64, f64) = (300.0, 1_400.0);
+pub const GUIDE_CUTOFF: (f64, f64) = (300.0, 1_400.0);
 
 /// How far the swell, where the score paces the breath, moves the level, dB
 /// either way: enough to follow with the eyes closed.

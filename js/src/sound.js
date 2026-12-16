@@ -5,10 +5,13 @@
 /** Frames the module is asked for at most at a time. */
 const BLOCK = 1024;
 
+/** The ambiances, in the order of their codes (Rust's Ambiance::code). */
+const AMBIANCES = ['music', 'brown', 'coherence', 'meditation', 'hypnosis', 'sleep'];
+
 export class FocusScoreSound {
   /**
    * @param {WebAssembly.Module} module focusscore_ffi.wasm, compiled
-   * @param {{seed: number|bigint, ambiance: 'music'|'brown', pomodoro: boolean, beat: boolean}} request
+   * @param {{seed: number|bigint, ambiance: 'music'|'brown'|'coherence'|'meditation'|'hypnosis'|'sleep', pomodoro: boolean, beat: boolean}} request
    */
   constructor(module, request) {
     this.exports = new WebAssembly.Instance(module, {}).exports;
@@ -16,7 +19,7 @@ export class FocusScoreSound {
     this.rate = e.focusscore_rate();
     this.handle = e.focusscore_new(
       BigInt(request.seed),
-      request.ambiance === 'brown' ? 1 : 0,
+      Math.max(0, AMBIANCES.indexOf(request.ambiance)),
       request.pomodoro ? 1 : 0,
       request.beat ? 1 : 0,
     );

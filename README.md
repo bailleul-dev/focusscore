@@ -1,8 +1,9 @@
 # focusscore
 
 A sound to work by, composed and played on the spot. You can ask for:
-- **music or brown noise**;
-- **endless, or as a pomodoro**: four rounds of 25 minutes, with pauses and soft bells;
+- **music to work by, or brown noise**;
+- **music for cardiac coherence** (it guides the breath: in 4 s, out 6 s), **for meditation, for hypnosis or to fall asleep**: it settles over five minutes, then stays;
+- **endless, or as a pomodoro** when it is to work by: four rounds of 25 minutes, with pauses and soft bells;
 - **a binaural beat**, for headphones.
 
 The composer writes the score as MIDI 2.0 events, one phrase at a time, and never stops by itself. Its harmony:
@@ -98,7 +99,7 @@ How it plays:
 
 ## What the sound aims at
 
-[docs/targets.md](docs/targets.md) has the invariants (`F1`–`F8`, each tested by name) and the targets from the research (`C1`–`C28`, with their sources) that the comments cite.
+[docs/targets.md](docs/targets.md) has the invariants (`F1`–`F9`, each tested by name) and the targets from the research (`C1`–`C28`, with their sources) that the comments cite.
 
 ## Develop
 

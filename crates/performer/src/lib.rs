@@ -34,7 +34,10 @@ use focusscore_core::domain::harmony::PARTIALS;
 use focusscore_core::domain::midi::{Channel, Controller, Event, MAX_ENVELOPE_SECONDS, Message};
 use focusscore_core::domain::pcm::SESSION_RATE;
 use focusscore_core::domain::random::Rng;
-use focusscore_core::domain::synth::{MUSIC_RMS_DB, breath};
+use focusscore_core::domain::synth::{
+    BELL_SECONDS as BREATH_BELL_SECONDS, Bell as BreathBell, GUIDE_CUTOFF, GUIDE_GAIN,
+    GUIDE_SWELL_DB, GUIDED_DB, MUSIC_RMS_DB, breath,
+};
 
 /// Frames between two control updates.
 const BLOCK: usize = 64;
@@ -64,6 +67,7 @@ enum Kind {
     Noise,
     Bell,
     Beat,
+    Breath(BreathBell),
 }
 
 /// One sounding voice.
@@ -116,6 +120,7 @@ impl Voice {
     fn done(&self, t: f64) -> bool {
         match self.kind {
             Kind::Bell => t - self.on > BELL_SECONDS,
+            Kind::Breath(_) => t - self.on > BREATH_BELL_SECONDS,
             _ => self.off.is_some_and(|off| t > off + self.release),
         }
     }
@@ -171,6 +176,26 @@ fn limit(x: f32) -> f32 {
     (KNEE + room * over.tanh()).copysign(x)
 }
 
+/// The breath the score guides: which way it goes, since when, and how long
+/// that takes, seconds.
+#[derive(Debug, Clone, Copy)]
+struct Breathing {
+    way: BreathBell,
+    since: f64,
+    seconds: f64,
+}
+
+impl Breathing {
+    /// How full the lungs are at `t`: −1 empty, 1 full.
+    fn at(&self, t: f64) -> f64 {
+        let x = ((t - self.since) / self.seconds.max(1e-9)).clamp(0.0, 1.0);
+        match self.way {
+            BreathBell::In => -(PI * x).cos(),
+            BreathBell::Out => (PI * x).cos(),
+        }
+    }
+}
+
 /// The synthesiser: plays a score's events as 48 kHz stereo.
 pub struct Synth {
     rate: f64,
@@ -180,7 +205,7 @@ pub struct Synth {
     block_len: usize,
     block_at: usize,
     events: VecDeque<Event>,
-    channels: [ChannelState; 6],
+    channels: [ChannelState; 8],
     /// A note's pitch and pan, given before it starts.
     pending: HashMap<(Channel, u8), (Option<f64>, Option<f64>)>,
     voices: Vec<Voice>,
@@ -197,6 +222,12 @@ pub struct Synth {
     hole: Option<(f64, [[Notch; 2]; 2])>,
     brown: Brown,
     noise: [Vec<f32>; 2],
+    /// The breath guided now, once the score guides one.
+    breathing: Option<Breathing>,
+    /// The guide's air, per ear.
+    air: [(Noise, LowPass, DcBlock); 2],
+    /// The room of the guide's bells.
+    breath_room: Reverb,
 }
 
 impl Synth {
@@ -214,7 +245,7 @@ impl Synth {
             block_len: 0,
             block_at: 0,
             events: VecDeque::new(),
-            channels: [ChannelState::default(); 6],
+            channels: [ChannelState::default(); 8],
             pending: HashMap::new(),
             voices: Vec::new(),
             rng,
@@ -236,6 +267,15 @@ impl Synth {
             hole: None,
             brown: Brown::new(seed),
             noise: [vec![0.0; BLOCK], vec![0.0; BLOCK]],
+            breathing: None,
+            air: ["guide-left", "guide-right"].map(|label| {
+                (
+                    Noise::new(Rng::stream(seed, label), 0.2),
+                    LowPass::new(GUIDE_CUTOFF.0, 0.7, rate),
+                    DcBlock::new(150.0, rate),
+                )
+            }),
+            breath_room: Reverb::new(8.0, 0.3, rate),
         }
     }
 
@@ -347,6 +387,20 @@ impl Synth {
                 let v = voice(Kind::Bell, 0.0, 0.0, velocity, 0.0, &mut rng);
                 self.voices.push(v);
             }
+            Channel::Inhale | Channel::Exhale => {
+                let way = if channel == Channel::Inhale {
+                    BreathBell::In
+                } else {
+                    BreathBell::Out
+                };
+                self.breathing = Some(Breathing {
+                    way,
+                    since: at,
+                    seconds: state.attack,
+                });
+                let v = voice(Kind::Breath(way), 0.0, 0.0, velocity, 0.0, &mut rng);
+                self.voices.push(v);
+            }
             Channel::Beat => {
                 // Its level against the music's RMS, as a sine's amplitude.
                 let amp = db(MUSIC_RMS_DB) * 2f64.sqrt() * velocity;
@@ -400,7 +454,7 @@ impl Synth {
         }
         // Each channel's level glides to its controller.
         let follow = 1.0 - (-(BLOCK as f64) / (EXPRESSION_GLIDE_SECONDS * rate)).exp();
-        let mut levels = [(0.0f32, 0.0f32); 6];
+        let mut levels = [(0.0f32, 0.0f32); 8];
         for (i, c) in self.channels.iter_mut().enumerate() {
             let before = c.expression;
             c.expression += (c.target - c.expression) * follow;
@@ -411,6 +465,8 @@ impl Synth {
         let mut pads = [[0.0f32; BLOCK]; 2];
         let mut drone = [[0.0f32; BLOCK]; 2];
         let mut dry = [[0.0f32; BLOCK]; 2];
+        // The guide's bells: what their room hears, and what is heard dry.
+        let mut bells = [[0.0f32; BLOCK]; 2];
         let mut noise_gain = (0.0f32, 0.0f32);
         let mut sounding_noise = false;
         for v in &mut self.voices {
@@ -454,6 +510,19 @@ impl Synth {
                         dry[1][i] += s;
                     }
                 }
+                Kind::Breath(bell) => {
+                    let (l0, l1) = level(v.channel);
+                    for i in 0..BLOCK {
+                        let age = (start + i as u64) as f64 / rate - v.on;
+                        if age < 0.0 {
+                            continue;
+                        }
+                        let x = i as f32 / BLOCK as f32;
+                        let s = (bell.ring(v.hz, age) * v.amp) as f32 * (l0 + (l1 - l0) * x);
+                        bells[0][i] += s;
+                        bells[1][i] += s * bell.dry();
+                    }
+                }
                 Kind::Beat => {
                     let (l0, l1) = level(v.channel);
                     let g0 = v.gain;
@@ -475,15 +544,37 @@ impl Synth {
 
         // The room of the music: brightness, swell, the sea underneath.
         let pad = self.channels[usize::from(Channel::Pad.number())];
-        let (b0, b1) = (breath(t0, SWELL_SECONDS), breath(t1, SWELL_SECONDS));
-        let cut = cutoff(pad.brightness) * (1.0 + 0.2 * b0);
+        // Guided, the swell is the breath: wider, the sea and the air with it.
+        let (b0, b1, g0, g1) = match &self.breathing {
+            Some(b) => {
+                let (g0, g1) = level(Channel::Inhale);
+                (b.at(t0), b.at(t1), f64::from(g0), f64::from(g1))
+            }
+            None => (
+                breath(t0, SWELL_SECONDS),
+                breath(t1, SWELL_SECONDS),
+                0.0,
+                0.0,
+            ),
+        };
+        let cut = cutoff(pad.brightness) * (1.0 + (0.2 + 0.25 * g0) * b0);
         for f in &mut self.lowpass {
             f.tune(cut, rate);
         }
         for f in &mut self.sea_filter {
             f.tune(NOISE_CUTOFF * (cut / 3_200.0).sqrt(), 0.6, rate);
         }
-        let (s0, s1) = (db(1.5 * b0) as f32, db(1.5 * b1) as f32);
+        let swell = |b: f64, g: f64| db((1.5 + (GUIDE_SWELL_DB - 1.5) * g) * b) as f32;
+        let (s0, s1) = (swell(b0, g0), swell(b1, g1));
+        let air = |b: f64, g: f64| (GUIDE_GAIN * g * (0.12 + 0.88 * (0.5 + 0.5 * b))) as f32;
+        let (a0, a1) = (air(b0, g0), air(b1, g1));
+        if self.breathing.is_some() {
+            let full = 0.5 + 0.5 * b0;
+            let colour = GUIDE_CUTOFF.0 * (GUIDE_CUTOFF.1 / GUIDE_CUTOFF.0).powf(full);
+            for (_, filter, _) in &mut self.air {
+                filter.tune(colour, 0.7, rate);
+            }
+        }
         let sea_level = |t: f64, (a, b): (f64, f64)| {
             let wave =
                 0.6 * (2.0 * PI * t / 13.7 + a).sin() + 0.4 * (2.0 * PI * t / 21.3 + b).sin();
@@ -493,8 +584,8 @@ impl Synth {
         let music = pl0 > 0.0 || pl1 > 0.0 || self.voices.iter().any(|v| v.kind == Kind::Pad);
         let (n0, n1) = if music {
             (
-                sea_level(t0, self.sea_phase) * pl0,
-                sea_level(t1, self.sea_phase) * pl1,
+                sea_level(t0, self.sea_phase) * pl0 * (1.0 + 0.6 * g0 * b0) as f32,
+                sea_level(t1, self.sea_phase) * pl1 * (1.0 + 0.6 * g1 * b1) as f32,
             )
         } else {
             (0.0, 0.0)
@@ -503,6 +594,7 @@ impl Synth {
             let [nl, nr] = &mut self.noise;
             self.brown.fill(nl, nr);
         }
+        let (o0, o1) = (db(GUIDED_DB * g0) as f32, db(GUIDED_DB * g1) as f32);
         for i in 0..BLOCK {
             let x = i as f32 / BLOCK as f32;
             let s = s0 + (s1 - s0) * x;
@@ -524,6 +616,18 @@ impl Synth {
                 let g = noise_gain.0 + (noise_gain.1 - noise_gain.0) * x;
                 l += self.noise[0][i] * g;
                 r += self.noise[1][i] * g;
+            }
+            if self.breathing.is_some() {
+                let a = a0 + (a1 - a0) * x;
+                let [al, ar] = &mut self.air;
+                l += a * al.2.next(al.1.next(al.0.sample()));
+                r += a * ar.2.next(ar.1.next(ar.0.sample()));
+                let (wl, wr) = self.breath_room.next(bells[0][i], bells[0][i]);
+                l += bells[1][i] + wl;
+                r += bells[1][i] + wr;
+                let o = o0 + (o1 - o0) * x;
+                l *= o;
+                r *= o;
             }
             l += dry[0][i];
             r += dry[1][i];
@@ -632,6 +736,7 @@ mod tests {
         for (ambiance, pomodoro, beat) in [
             (Ambiance::Music, false, true),
             (Ambiance::Brown, true, false),
+            (Ambiance::Coherence, false, true),
         ] {
             let whole = play(&mut player(ambiance, pomodoro, beat), 90.0, |_| 48_000);
             let odd = play(&mut player(ambiance, pomodoro, beat), 90.0, |k| {
@@ -671,6 +776,48 @@ mod tests {
             (-30.0..-14.0).contains(&brown),
             "brown noise at {brown:.1} dBFS"
         );
+    }
+
+    #[test]
+    fn every_music_is_heard_without_a_click() {
+        let rate = SESSION_RATE as usize;
+        for ambiance in Ambiance::ALL {
+            // Past the settling, so deep too.
+            let [l, r] = play(&mut player(ambiance, false, false), 400.0, |_| 4_800);
+            for (from, to) in [(60, 120), (330, 390)] {
+                let level = 20.0 * rms(&l[from * rate..to * rate]).log10();
+                assert!((-32.0..-14.0).contains(&level), "{ambiance:?}: {level:.1}");
+            }
+            let peak = l.iter().chain(&r).fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(peak < 0.95, "{ambiance:?}: peak {peak}");
+            let jump = l
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max);
+            assert!(jump < 0.08, "{ambiance:?}: a jump of {jump}");
+        }
+    }
+
+    #[test]
+    fn f9_a_coherence_is_heard_breathing() {
+        let rate = f64::from(SESSION_RATE);
+        let swing = |ambiance: Ambiance| {
+            let [l, _] = play(&mut player(ambiance, false, false), 330.0, |_| 4_800);
+            let level = |t: f64| {
+                let (a, b) = (((t - 0.25) * rate) as usize, ((t + 0.25) * rate) as usize);
+                20.0 * rms(&l[a..b]).log10()
+            };
+            // Full at the end of each inhale, empty between two breaths.
+            (4..32)
+                .map(|k| 10.0 * f64::from(k))
+                .map(|c| level(c + 3.6) - 0.5 * (level(c) + level(c + 10.0)))
+                .sum::<f64>()
+                / 28.0
+        };
+        let guided = swing(Ambiance::Coherence);
+        assert!(guided > 5.0, "the guide swings {guided:.1} dB");
+        let free = swing(Ambiance::Meditation);
+        assert!(free < guided - 1.5, "unguided, {free:.1} dB");
     }
 
     #[test]

@@ -24,17 +24,25 @@ pub enum Channel {
     Noise,
     /// The binaural beat: one exact tone per ear.
     Beat,
+    /// The breath guide, drawn in: a note starts each inhale, which lasts
+    /// the channel's attack. Its level is how much the music guides.
+    Inhale,
+    /// The breath guide, let out: a note starts each exhale, which lasts the
+    /// channel's attack.
+    Exhale,
 }
 
 impl Channel {
     /// Every channel, in their MIDI order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Pad,
         Self::Glint,
         Self::Drone,
         Self::Bell,
         Self::Noise,
         Self::Beat,
+        Self::Inhale,
+        Self::Exhale,
     ];
 
     /// Its MIDI channel, from 0.
@@ -46,6 +54,8 @@ impl Channel {
             Self::Bell => 3,
             Self::Noise => 4,
             Self::Beat => 5,
+            Self::Inhale => 6,
+            Self::Exhale => 7,
         }
     }
 

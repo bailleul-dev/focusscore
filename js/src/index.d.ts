@@ -2,7 +2,7 @@ export const RATE: 48000;
 
 export interface FocusRequest {
   seed: number | bigint;
-  ambiance: 'music' | 'brown';
+  ambiance: 'music' | 'brown' | 'coherence' | 'meditation' | 'hypnosis' | 'sleep';
   pomodoro: boolean;
   beat: boolean;
 }

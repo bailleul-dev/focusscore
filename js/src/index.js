@@ -7,7 +7,7 @@ export const RATE = 48000;
 
 /**
  * @param {object} options
- * @param {{seed: number|bigint, ambiance: 'music'|'brown', pomodoro: boolean, beat: boolean}} options.request
+ * @param {{seed: number|bigint, ambiance: 'music'|'brown'|'coherence'|'meditation'|'hypnosis'|'sleep', pomodoro: boolean, beat: boolean}} options.request
  * @param {string|URL} options.wasm URL of focusscore_ffi.wasm
  * @param {string|URL} [options.processor] URL of processor.js (default: next to this file)
  * @param {AudioContext} [options.context] at 48 kHz; one is made if absent

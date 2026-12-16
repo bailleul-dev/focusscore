@@ -24,7 +24,9 @@ pub struct FocusScore {
     sound: FocusSound,
 }
 
-/// A new sound: `ambiance` 0 for music, 1 for brown noise. Never null.
+/// A new sound: `ambiance` 0 for music to work by, 1 for brown noise, 2 for
+/// coherence, 3 meditation, 4 hypnosis, 5 sleep ([`Ambiance::code`]); any
+/// other is 0. `pomodoro` is for 0 and 1 only. Never null.
 #[unsafe(no_mangle)]
 pub extern "C" fn focusscore_new(
     seed: u64,
@@ -34,11 +36,7 @@ pub extern "C" fn focusscore_new(
 ) -> *mut FocusScore {
     let request = FocusRequest {
         seed,
-        ambiance: if ambiance == 1 {
-            Ambiance::Brown
-        } else {
-            Ambiance::Music
-        },
+        ambiance: Ambiance::from_code(ambiance).unwrap_or(Ambiance::Music),
         pomodoro,
         beat,
     };

@@ -10,7 +10,8 @@
 
 typedef struct FocusScore FocusScore;
 
-/// A new sound: ambiance 0 for music, 1 for brown noise. Never null.
+/// A new sound: ambiance 0 for music to work by, 1 brown noise, 2 coherence,
+/// 3 meditation, 4 hypnosis, 5 sleep. pomodoro is for 0 and 1 only. Never null.
 FocusScore *focusscore_new(uint64_t seed, uint8_t ambiance, bool pomodoro, bool beat);
 /// Frames a second of what focusscore_fill writes (48000).
 uint32_t focusscore_rate(void);

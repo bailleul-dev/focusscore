@@ -13,18 +13,18 @@
 //! for: [`Composer::until`] hands out the same events whatever the steps
 //! (F6).
 
-use super::arc::{Arc, Phase, Section};
-use super::compose::{Played, Practice, choose_key, drone, progression_from};
+use super::compose::{COHERENCE_BREATH_S, Played, Practice, choose_key, drone, progression_from};
 use super::dsp::db;
 use super::focus::{
-    Ambiance, BEAT_HZ, BEAT_UNDER_DB, BlockKind, CARRIER_HZ, FocusRequest, PAUSE_DB,
-    PAUSE_RAMP_SECONDS, TAIL_SECONDS, TENSION, blocks,
+    Ambiance, BEAT_UNDER_DB, BlockKind, CARRIER_HZ, FocusRequest, PAUSE_DB, PAUSE_RAMP_SECONDS,
+    TAIL_SECONDS, blocks,
 };
 use super::harmony::{Register, TensionModel};
 use super::midi::{Channel, Controller, Event, MAX_ENVELOPE_SECONDS, Marker, Message};
 use super::pitch::{Midi, midi_of};
 use super::random::Rng;
 use super::score::ChordEvent;
+use super::synth::note_of;
 
 /// Chords the composer writes at a time.
 pub const PHRASE_CHORDS: usize = 8;
@@ -52,14 +52,20 @@ const NOISE_NOTE: Midi = 60;
 /// The beat's two notes, left and right ear.
 const BEAT_NOTES: (Midi, Midi) = (55, 56);
 
-/// How deep the steady tension is, 0..1, as the sessions measure it.
-fn depth() -> f64 {
-    ((0.35 - TENSION) / 0.25).clamp(0.0, 1.0)
+/// When a coherence starts guiding the breath, seconds: a whole number of
+/// breaths, once the music has come in.
+pub const BREATH_FROM_SECONDS: f64 = 2.0 * COHERENCE_BREATH_S;
+/// How much of a breath is drawn in.
+const INHALE_SHARE: f64 = 0.4;
+
+/// How deep a tension is, 0..1, as the sessions measure it.
+fn depth(tension: f64) -> f64 {
+    ((0.35 - tension) / 0.25).clamp(0.0, 1.0)
 }
 
-/// How long two chords cross-fade, seconds: longer when deeper.
-pub fn crossfade_seconds() -> f64 {
-    4.0 + 3.0 * depth()
+/// How long two chords cross-fade at a tension, seconds: longer when deeper.
+pub fn crossfade_seconds(tension: f64) -> f64 {
+    4.0 + 3.0 * depth(tension)
 }
 
 /// A pad note's velocity: a little softer up high (−3 dB an octave above
@@ -77,8 +83,8 @@ fn pad_pan(note: Midi) -> f64 {
 /// The ambiance's channels: what steps back in a pause and fades.
 fn ambiance_channels(ambiance: Ambiance) -> &'static [Channel] {
     match ambiance {
-        Ambiance::Music => &[Channel::Pad, Channel::Glint, Channel::Drone],
         Ambiance::Brown => &[Channel::Noise],
+        _ => &[Channel::Pad, Channel::Glint, Channel::Drone],
     }
 }
 
@@ -95,6 +101,11 @@ struct Music {
     open: Vec<Midi>,
     /// When the next glint may come, seconds.
     next_glint: f64,
+    /// The tension the instruments were last set for.
+    tension: f64,
+    /// The breath it guides, if it does: the bell of each inhale, the bowl
+    /// of each exhale, and how many breaths are written (F9).
+    breath: Option<(Midi, Midi, u64)>,
 }
 
 /// Writes the score of a sound to work by, as far as asked.
@@ -119,8 +130,8 @@ impl Composer {
     /// Ready to write the sound asked, from its start.
     pub fn new(request: FocusRequest) -> Self {
         let seed = request.seed;
-        let music = (request.ambiance == Ambiance::Music).then(|| {
-            let key = choose_key(seed, Practice::Focus, None);
+        let music = request.ambiance.practice().map(|practice| {
+            let key = choose_key(seed, practice, None);
             let drone = drone(key);
             let register = Register::above(&drone);
             let mut glints = Rng::stream(seed, "glints");
@@ -134,10 +145,13 @@ impl Composer {
                 played: None,
                 open: Vec::new(),
                 next_glint: first,
+                tension: request.ambiance.arc(1.0).tension_at(0.0),
+                breath: (practice == Practice::Coherence)
+                    .then(|| (note_of(key.tonic, 72), note_of((key.tonic + 7) % 12, 60), 0)),
             }
         });
         let end = request
-            .pomodoro
+            .rounds()
             .then(|| blocks(true).last().map_or(0.0, |b| b.end));
         let mut composer = Self {
             request,
@@ -240,13 +254,24 @@ impl Composer {
     fn begin(&mut self) {
         let ambiance = self.request.ambiance;
         let envelope = |seconds: f64| seconds / MAX_ENVELOPE_SECONDS;
-        if let Some(drone) = self.music.as_ref().map(|m| m.drone.clone()) {
-            let x = crossfade_seconds();
-            for channel in [Channel::Pad, Channel::Glint] {
-                self.control(0.0, channel, Controller::Brightness, TENSION);
+        if let Some((drone, tension, guides)) = self
+            .music
+            .as_ref()
+            .map(|m| (m.drone.clone(), m.tension, m.breath.is_some()))
+        {
+            self.voice_at(0.0, tension);
+            if guides {
+                // The guide takes its first breath to come in.
+                let inhale = INHALE_SHARE * COHERENCE_BREATH_S;
+                for (channel, seconds) in [
+                    (Channel::Inhale, inhale),
+                    (Channel::Exhale, COHERENCE_BREATH_S - inhale),
+                ] {
+                    self.control(0.0, channel, Controller::Attack, envelope(seconds));
+                    self.control(0.0, channel, Controller::Expression, 0.0);
+                    self.ramp(BREATH_FROM_SECONDS, COHERENCE_BREATH_S, channel, 0.0, 1.0);
+                }
             }
-            self.control(0.0, Channel::Pad, Controller::Attack, envelope(x));
-            self.control(0.0, Channel::Pad, Controller::Release, envelope(x));
             self.control(
                 0.0,
                 Channel::Glint,
@@ -296,9 +321,10 @@ impl Composer {
             self.control(0.0, Channel::Beat, Controller::Expression, 1.0);
             // The beat's level against the music's, as a linear gain.
             let velocity = db(BEAT_UNDER_DB);
+            let beat_hz = ambiance.beat_hz();
             for (note, hz, pan) in [
-                (BEAT_NOTES.0, CARRIER_HZ - BEAT_HZ / 2.0, -1.0),
-                (BEAT_NOTES.1, CARRIER_HZ + BEAT_HZ / 2.0, 1.0),
+                (BEAT_NOTES.0, CARRIER_HZ - beat_hz / 2.0, -1.0),
+                (BEAT_NOTES.1, CARRIER_HZ + beat_hz / 2.0, 1.0),
             ] {
                 self.put(
                     0.0,
@@ -311,8 +337,39 @@ impl Composer {
                 self.note(0.0, Channel::Beat, note, velocity, Some(pan));
             }
         }
-        if self.request.pomodoro {
+        if self.request.rounds() {
             self.plan_pomodoro();
+        }
+    }
+
+    /// The music's instruments from `at` on, for a tension: how bright they
+    /// are and how slowly a chord gives way to the next.
+    fn voice_at(&mut self, at: f64, tension: f64) {
+        for channel in [Channel::Pad, Channel::Glint] {
+            self.control(at, channel, Controller::Brightness, tension);
+        }
+        let x = crossfade_seconds(tension) / MAX_ENVELOPE_SECONDS;
+        self.control(at, Channel::Pad, Controller::Attack, x);
+        self.control(at, Channel::Pad, Controller::Release, x);
+    }
+
+    /// The breaths that start before `until`, each counted from the first so
+    /// that they never drift (F9).
+    fn breathe(&mut self, music: &mut Music, until: f64) {
+        let Some((bell, bowl, written)) = &mut music.breath else {
+            return;
+        };
+        loop {
+            let at = BREATH_FROM_SECONDS + *written as f64 * COHERENCE_BREATH_S;
+            if at >= until {
+                return;
+            }
+            let turn = at + INHALE_SHARE * COHERENCE_BREATH_S;
+            self.note(at, Channel::Inhale, *bell, 1.0, None);
+            self.off(turn, Channel::Inhale, *bell);
+            self.note(turn, Channel::Exhale, *bowl, 1.0, None);
+            self.off(at + COHERENCE_BREATH_S, Channel::Exhale, *bowl);
+            *written += 1;
         }
     }
 
@@ -381,24 +438,18 @@ impl Composer {
             self.finished = true;
             return;
         };
-        let x = crossfade_seconds();
+        let ambiance = self.request.ambiance;
+        let settling = ambiance.arc(self.written + 1.0);
         let mut slots = Vec::with_capacity(PHRASE_CHORDS);
         let mut at = self.written;
         for _ in 0..PHRASE_CHORDS {
-            let wanted = 9.0 + 9.0 * depth() + music.slots.range(-1.5, 1.5);
+            let wanted = 9.0 + 9.0 * depth(settling.tension_at(at)) + music.slots.range(-1.5, 1.5);
             let seconds = wanted.clamp(8.0, 20.0);
             slots.push((at, seconds));
             at += seconds;
         }
-        let arc = Arc {
-            sections: vec![Section {
-                phase: Phase::Work,
-                start: 0.0,
-                end: at,
-                tension_from: TENSION,
-                tension_to: TENSION,
-            }],
-        };
+        let arc = ambiance.arc(at);
+        let x = crossfade_seconds(arc.tension_at(at));
         let chords = progression_from(
             &mut music.progression,
             &music.model,
@@ -411,8 +462,10 @@ impl Composer {
             if self.end.is_some_and(|end| chord.start - 0.5 * x >= end) {
                 break;
             }
-            self.write_chord(&mut music, chord, x);
+            let tension = arc.tension_at(chord.start);
+            self.write_chord(&mut music, chord, tension);
         }
+        self.breathe(&mut music, at);
         self.written = at;
         self.settled = chords
             .last()
@@ -436,8 +489,13 @@ impl Composer {
     }
 
     /// One chord: the notes it lets go and those it brings in, its glints.
-    fn write_chord(&mut self, music: &mut Music, chord: &ChordEvent, x: f64) {
+    fn write_chord(&mut self, music: &mut Music, chord: &ChordEvent, tension: f64) {
+        let x = crossfade_seconds(tension);
         let change = (chord.start - 0.5 * x).max(0.0);
+        if tension != music.tension {
+            self.voice_at(change, tension);
+            music.tension = tension;
+        }
         let leaving: Vec<Midi> = music
             .open
             .iter()
@@ -466,7 +524,7 @@ impl Composer {
                 }
                 let pan = music.glints.range(-0.5, 0.5);
                 if t < last_glint {
-                    let velocity = (0.6 + 1.6 * TENSION) / 2.2;
+                    let velocity = (0.6 + 1.6 * tension) / 2.2;
                     self.note(t, Channel::Glint, note, velocity, Some(pan));
                     self.off(t + GLINT_RISE_SECONDS, Channel::Glint, note);
                 }
@@ -515,6 +573,8 @@ mod tests {
             request(Ambiance::Music, false, true),
             request(Ambiance::Music, true, false),
             request(Ambiance::Brown, true, true),
+            request(Ambiance::Coherence, false, true),
+            request(Ambiance::Sleep, false, false),
         ] {
             let whole = Composer::new(r).until(9_000.0);
             let mut steps = Composer::new(r);
@@ -527,6 +587,67 @@ mod tests {
             }
             assert_eq!(whole, parts, "{r:?}");
             assert!(whole.windows(2).all(|w| w[0].at <= w[1].at), "in order");
+        }
+    }
+
+    #[test]
+    fn f9_a_coherence_breathes_in_4_and_out_6_without_drifting() {
+        let events = Composer::new(request(Ambiance::Coherence, false, false)).until(7_200.0);
+        let starts = |wanted: Channel| -> Vec<f64> {
+            events
+                .iter()
+                .filter(
+                    |e| matches!(e.message, Message::NoteOn { channel, .. } if channel == wanted),
+                )
+                .map(|e| e.at)
+                .collect()
+        };
+        let (inhales, exhales) = (starts(Channel::Inhale), starts(Channel::Exhale));
+        assert_eq!(inhales.len(), 718, "six a minute from the third breath");
+        for (i, at) in inhales.iter().enumerate() {
+            assert_eq!(*at, 20.0 + 10.0 * i as f64);
+            assert_eq!(exhales[i], at + 4.0);
+        }
+        for other in Ambiance::ALL {
+            let guided = Composer::new(request(other, false, false))
+                .until(120.0)
+                .iter()
+                .any(|e| {
+                    matches!(
+                        e.message,
+                        Message::NoteOn {
+                            channel: Channel::Inhale,
+                            ..
+                        }
+                    )
+                });
+            assert_eq!(guided, other == Ambiance::Coherence, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn music_not_to_work_by_settles_then_stays_and_is_never_a_pomodoro() {
+        for ambiance in Ambiance::ALL.into_iter().filter(|a| !a.is_for_work()) {
+            let mut composer = Composer::new(request(ambiance, true, false));
+            assert_eq!(composer.length(), None, "{ambiance:?}");
+            assert!(composer.markers().is_empty(), "{ambiance:?}");
+            let brightness: Vec<(f64, f64)> = composer
+                .until(3_600.0)
+                .iter()
+                .filter_map(|e| match e.message {
+                    Message::Control {
+                        channel: Channel::Pad,
+                        controller: Controller::Brightness,
+                        value,
+                    } => Some((e.at, value)),
+                    _ => None,
+                })
+                .collect();
+            assert!(brightness.len() > 10, "{ambiance:?}: it settles");
+            assert!(brightness.windows(2).all(|w| w[1].1 < w[0].1));
+            let last = brightness[brightness.len() - 1];
+            assert_eq!(last.1, ambiance.tension());
+            assert!(last.0 < 330.0, "{ambiance:?}: settled at {}", last.0);
         }
     }
 
@@ -637,7 +758,7 @@ mod tests {
             .map(|p| 440.0 * 2f64.powf((p - 69.0) / 12.0))
             .collect();
         assert_eq!(hz.len(), 2);
-        assert!((hz[1] - hz[0] - BEAT_HZ).abs() < 1e-9);
+        assert!((hz[1] - hz[0] - Ambiance::Brown.beat_hz()).abs() < 1e-9);
         assert!(super::super::focus::beat_in_bounds());
         let none = Composer::new(request(Ambiance::Brown, false, false)).until(60.0);
         assert!(!none.iter().any(|e| matches!(
