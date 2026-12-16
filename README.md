@@ -22,8 +22,8 @@ The same Rust plays everywhere:
 
 ```toml
 [dependencies]
-focusscore = { git = "https://github.com/bailleul-dev/focusscore", tag = "v0.2.0" }
-focusscore-cpal = { git = "https://github.com/bailleul-dev/focusscore", tag = "v0.2.0" }
+focusscore = { git = "https://github.com/bailleul-dev/focusscore", tag = "v0.2.1" }
+focusscore-cpal = { git = "https://github.com/bailleul-dev/focusscore", tag = "v0.2.1" }
 ```
 
 ```rust

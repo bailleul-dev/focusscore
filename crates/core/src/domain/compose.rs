@@ -367,6 +367,12 @@ const SAME_CHORD: f64 = 0.3;
 const SAME_ROOT: f64 = 0.12;
 /// What two colours of one chord cost when the first is no suspension.
 const UNRESOLVED: f64 = 0.15;
+/// What a chord costs when it is not of the function its phrase asks
+/// (`C28`): enough to draw the phrase, too little to pull the harmony off
+/// the arc (`C18`).
+const OFF_ROLE: f64 = 0.15;
+/// Chords within which three roots are heard, when the search can (`C28`).
+const FEW_ROOTS_OVER: usize = 6;
 /// How many of the closest voicings of a chord the search weighs.
 const NEAR_VOICINGS: usize = 3;
 
@@ -477,20 +483,47 @@ pub(crate) fn progression_from(
             .is_some_and(|s| s.phase == Phase::Induction);
         // A seeded taste for some chords over others, renewed every step.
         let taste: Vec<f64> = vocabulary.iter().map(|_| TASTE * rng.unit()).collect();
-        // The function asked, on another root than the last: the harmony
-        // moves at every chord. Home asked twice changes colour instead.
-        let fits = |previous: Option<Chord>, chord: Chord, strict: bool| {
-            let moves = previous.is_none_or(|p| {
-                !is_strong_cadence(key, p, chord)
-                    && (p.root != chord.root || (strict && role == Function::Home && p != chord))
+        // Another chord than the last: the harmony moves at every chord, to
+        // another root or, on the same one, to another colour. The function
+        // the phrase asks is a cost, not a rule, so that the arc keeps the
+        // last word over minutes (`C18`, `C19`).
+        // A root lasts two chords at most, and home comes back when the phrase
+        // asks for it (the session starts and ends there, `C28`): those stay
+        // rules; the other functions are a cost (`OFF_ROLE`).
+        let fits = |recent: &[Chord], chord: Chord, strict: bool| {
+            let moves = recent.first().is_none_or(|p| {
+                !is_strong_cadence(key, *p, chord)
+                    && (p.root != chord.root
+                        || (role == Function::Home
+                            && *p != chord
+                            && recent.get(1).is_none_or(|b| b.root != chord.root)))
             });
-            moves && (Function::of(key, chord) == role || !strict)
+            let home = Function::of(key, chord) == Function::Home;
+            // Two roots going back and forth are no progression: away from
+            // home, a third comes within a few chords (three in three
+            // minutes).
+            let roots: std::collections::BTreeSet<u8> = recent
+                .iter()
+                .take(FEW_ROOTS_OVER - 1)
+                .map(|c| c.root)
+                .chain([chord.root])
+                .collect();
+            let varied = recent.len() + 1 < FEW_ROOTS_OVER || roots.len() >= 3;
+            // Home is where the phrase asks for it, and only there.
+            moves
+                && (!strict
+                    || if role == Function::Home {
+                        home
+                    } else {
+                        !home && varied
+                    })
         };
         let mut next: Vec<Path> = Vec::new();
         // Should no path have such a chord within reach, any other root
         // will do, then any voicing.
         for (strict, furthest) in [
             (true, FURTHEST_LEAD),
+            (true, f64::INFINITY),
             (false, FURTHEST_LEAD),
             (false, f64::INFINITY),
         ] {
@@ -502,7 +535,7 @@ pub(crate) fn progression_from(
                     (path.node != usize::MAX).then(|| nodes[path.node].notes.clone());
                 let previous = path.recent.first().copied();
                 for (c, chord) in vocabulary.iter().enumerate() {
-                    if !fits(previous, *chord, strict) {
+                    if !fits(&path.recent, *chord, strict) {
                         continue;
                     }
                     let near = leads
@@ -542,6 +575,9 @@ pub(crate) fn progression_from(
                         // decide; beyond it, the distance does.
                         let miss = ((tension - target).abs() - TENSION_BAND).max(0.0);
                         let mut cost = path.cost + 10.0 * miss.powi(2) + taste[c];
+                        if Function::of(key, *chord) != role {
+                            cost += OFF_ROLE;
+                        }
                         let rough_miss = ((rough - arc_level).abs() - ROUGH_BAND).max(0.0);
                         cost += ROUGH_FOLLOW * rough_miss.powi(2);
                         let tonal_miss =
@@ -914,7 +950,15 @@ mod tests {
                         .take_while(|c| c.start < first.start + 180.0)
                         .map(|c| c.root)
                         .collect();
-                    assert!(roots.len() >= 3, "{what} at {}: {roots:?}", first.start);
+                    assert!(
+                        roots.len() >= 3,
+                        "{what} at {}: {roots:?} {:?}",
+                        first.start,
+                        chords[i.saturating_sub(3)..(i + 14).min(chords.len())]
+                            .iter()
+                            .map(|c| (c.start as u32, c.root, c.quality))
+                            .collect::<Vec<_>>()
+                    );
                 }
             }
         }
