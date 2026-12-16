@@ -390,25 +390,53 @@ pub fn lead(previous: Option<&[Midi]>, chord: Chord, register: Register) -> Opti
     lead_among(previous, &voicings(chord, register), register)
 }
 
+/// How far a voicing is from `previous` and from the register's centre.
+fn lead_cost(previous: Option<&[Midi]>, voicing: &[Midi], register: Register) -> f64 {
+    let centre = register.centre();
+    let mean = voicing.iter().map(|n| f64::from(*n)).sum::<f64>() / voicing.len() as f64;
+    match previous {
+        Some(p) => voice_leading(p, voicing) + 0.25 * (mean - centre).abs(),
+        None => (mean - centre).abs() + 0.15 * (f64::from(spread(voicing)) - 12.0).abs(),
+    }
+}
+
 /// [`lead`] among voicings computed beforehand (see [`voicings`]).
 pub fn lead_among(
     previous: Option<&[Midi]>,
     voicings: &[Vec<Midi>],
     register: Register,
 ) -> Option<Vec<Midi>> {
-    let centre = register.centre();
     let mut best: Option<(f64, &Vec<Midi>)> = None;
     for v in voicings {
-        let mean = v.iter().map(|n| f64::from(*n)).sum::<f64>() / v.len() as f64;
-        let cost = match previous {
-            Some(p) => voice_leading(p, v) + 0.25 * (mean - centre).abs(),
-            None => (mean - centre).abs() + 0.15 * (f64::from(spread(v)) - 12.0).abs(),
-        };
+        let cost = lead_cost(previous, v, register);
         if best.as_ref().is_none_or(|(c, _)| cost < *c - 1e-12) {
             best = Some((cost, v));
         }
     }
     best.map(|(_, v)| v.clone())
+}
+
+/// The furthest the voices move from one chord to the next, semitones in
+/// all.
+pub const FURTHEST_LEAD: f64 = 10.0;
+
+/// The `count` voicings of a chord [`lead_among`] likes best, the best first.
+pub fn nearest(
+    previous: Option<&[Midi]>,
+    voicings: &[Vec<Midi>],
+    register: Register,
+    count: usize,
+) -> Vec<Vec<Midi>> {
+    let mut ranked: Vec<(f64, &Vec<Midi>)> = voicings
+        .iter()
+        .map(|v| (lead_cost(previous, v, register), v))
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ranked
+        .into_iter()
+        .take(count)
+        .map(|(_, v)| v.clone())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

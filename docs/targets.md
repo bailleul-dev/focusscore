@@ -1,7 +1,7 @@
 # What the sound aims at
 
 The code names two kinds of rules. **F1–F8** are invariants: each has a test
-that names it. **C1–C27** are targets drawn from the research the composer
+that names it. **C1–C28** are targets drawn from the research the composer
 was built on; each comment that cites one says where the code honours it.
 The degree says how sure we are: *established* (measured, agreed),
 *plausible* (studies point that way), *convention* (a choice, worth
@@ -56,6 +56,10 @@ F4 belonged to a server that rendered files, and is gone.
 | C17 | Low, steady sensory roughness, falling during an induction (Plomp & Levelt, 1965; Sethares, 1993). | plausible |
 | C18 | The music's tension curve correlates with the session's aimed one (Lerdahl & Krumhansl, 2007; Farbood, 2012). | plausible |
 | C19 | The tension slopes the same way as the aim, phase by phase. | plausible |
+| C28 | The harmony moves in phrases: three or four chords that leave home, go further and come back (home, relative, departure, tension: Riemann's functions read modally; one wave of tension and release a phrase, Lerdahl & Jackendoff, 1983). The notes change at every chord, a root lasts two chords at most, home comes back within eight, three minutes hold at least three roots. Deeper, phrases stay nearer home. | convention |
+
+C18 is about minutes, C28 about phrases: the wave of a phrase rides on the arc,
+so the tension is to be compared with the arc once averaged over a phrase.
 
 ### Spectrum and mix
 

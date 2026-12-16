@@ -129,6 +129,12 @@ pub enum Quality {
 }
 
 impl Quality {
+    /// Whether the third is held back by a second or a fourth, which wants
+    /// to resolve.
+    pub fn is_suspended(self) -> bool {
+        matches!(self, Self::Sus2 | Self::Sus4)
+    }
+
     /// Every quality, in a fixed order.
     pub const ALL: [Quality; 11] = [
         Quality::Major,

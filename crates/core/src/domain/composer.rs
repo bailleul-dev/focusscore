@@ -14,7 +14,7 @@
 //! (F6).
 
 use super::arc::{Arc, Phase, Section};
-use super::compose::{Played, Practice, Variety, choose_key, drone, progression_from};
+use super::compose::{Played, Practice, choose_key, drone, progression_from};
 use super::dsp::db;
 use super::focus::{
     Ambiance, BEAT_HZ, BEAT_UNDER_DB, BlockKind, CARRIER_HZ, FocusRequest, PAUSE_DB,
@@ -406,7 +406,6 @@ impl Composer {
             &slots,
             music.played.as_ref(),
             false,
-            Variety::STEADY,
         );
         for chord in &chords {
             if self.end.is_some_and(|end| chord.start - 0.5 * x >= end) {
@@ -475,16 +474,14 @@ impl Composer {
             music.next_glint += music.glints.range(13.0, 22.0);
         }
 
-        let previous = music.played.take();
-        music.played = Some(Played {
-            chord: super::harmony::Chord {
+        music.played = Some(Played::after(
+            music.played.take(),
+            super::harmony::Chord {
                 root: chord.root,
                 quality: chord.quality,
             },
-            notes: chord.notes.clone(),
-            before: previous.as_ref().map(|p| p.chord),
-            older: previous.and_then(|p| p.before),
-        });
+            chord.notes.clone(),
+        ));
     }
 }
 

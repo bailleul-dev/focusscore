@@ -7,7 +7,8 @@ A sound to work by, composed and played on the spot. You can ask for:
 
 The composer writes the score as MIDI 2.0 events, one phrase at a time, and never stops by itself. Its harmony:
 - comes from a beam search on Chew's spiral array, Lerdahl's chord distance and Plomp–Levelt roughness;
-- uses gentle modes, with no pulling cadence.
+- uses gentle modes, with no pulling cadence;
+- moves in phrases that leave home, go further and come back.
 
 A performer then turns the score into 48 kHz stereo. Everything is pure Rust and deterministic. The same request always gives the same samples, whatever the sizes of the blocks the audio device asks for.
 
@@ -97,7 +98,7 @@ How it plays:
 
 ## What the sound aims at
 
-[docs/targets.md](docs/targets.md) has the invariants (`F1`–`F8`, each tested by name) and the targets from the research (`C1`–`C27`, with their sources) that the comments cite.
+[docs/targets.md](docs/targets.md) has the invariants (`F1`–`F8`, each tested by name) and the targets from the research (`C1`–`C28`, with their sources) that the comments cite.
 
 ## Develop
 

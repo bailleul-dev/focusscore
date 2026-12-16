@@ -12,6 +12,7 @@ pub mod loudness;
 pub mod midi;
 pub mod mix;
 pub mod pcm;
+pub mod phrase;
 pub mod pitch;
 pub mod random;
 pub mod resample;

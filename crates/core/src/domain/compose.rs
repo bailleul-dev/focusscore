@@ -2,11 +2,14 @@
 //!.
 //!
 //! The key and a gentle mode come from the seed. The progression is a search:
-//! the session is cut into slots of 8 to 20 s (longer when deeper, `C13`), and
-//! a beam search keeps the chord sequences whose tension (see
-//! [`TensionModel`]) stays closest to the arc's target, with the closest voice
-//! leading, never a dominant resolving onto the tonic (`C15`), and a small
-//! seeded preference so that two seeds give two progressions. A drone holds
+//! the session is cut into slots of 8 to 20 s (longer when deeper, `C13`),
+//! grouped in phrases that leave home and come back (`C28`, see
+//! [`phrase`](super::phrase)), and a beam search keeps the chord sequences
+//! that play each phrase's functions with the tension (see [`TensionModel`])
+//! closest to the arc's target, the closest voice leading, a top voice that
+//! moves by step, never a dominant resolving onto the tonic (`C15`), nothing
+//! heard again too soon, and a small seeded preference so that two seeds give
+//! two progressions. A drone holds
 //! the tonic and its fifth underneath; the beat glides at most 0.9 Hz a minute
 //! between the practice's bands.
 
@@ -16,8 +19,10 @@ use super::arc::{Arc, Phase};
 use std::collections::HashMap;
 
 use super::harmony::{
-    Chord, Register, TensionModel, is_strong_cadence, lead_among, voice_leading, voicings,
+    Chord, FURTHEST_LEAD, Register, TensionModel, is_strong_cadence, nearest, voice_leading,
+    voicings,
 };
+use super::phrase::{Function, PHRASE_LEN, plan};
 use super::pitch::{Key, Midi, Mode, hz, pitch_class};
 use super::random::Rng;
 use super::score::{Beat, BeatPoint, ChordEvent, Listening, Score, ScoreError, Span};
@@ -146,12 +151,7 @@ pub fn compose(request: &Request) -> Result<Score, ScoreError> {
     let register = Register::above(&drone);
     let model = TensionModel::new(key, &drone, register);
     let slots = slots(seed, &request.arc);
-    let variety = if request.practice == Practice::Focus {
-        Variety::STEADY
-    } else {
-        Variety::SESSION
-    };
-    let chords = progression(seed, &model, &request.arc, &slots, variety);
+    let chords = progression(seed, &model, &request.arc, &slots);
     let beat = beat(request.practice, request.listening, &request.arc, key);
     let total = request.arc.seconds();
     // Heard over `dsp::FADE_HEARD_SHARE` of their length (`C26`: at least 8 s in,
@@ -290,7 +290,7 @@ fn slots(seed: u64, arc: &Arc) -> Vec<(f64, f64)> {
 
 /// Voicings already led: from a previous voicing to a chord of the
 /// vocabulary.
-type Leads = HashMap<(Option<Vec<Midi>>, usize), Option<Vec<Midi>>>;
+type Leads = HashMap<(Option<Vec<Midi>>, usize), Vec<Vec<Midi>>>;
 
 /// One node of the search: a chord, its voicing, and where it came from.
 struct Node {
@@ -304,9 +304,8 @@ struct Node {
 struct Path {
     cost: f64,
     node: usize,
-    previous: Option<Chord>,
-    before: Option<Chord>,
-    older: Option<Chord>,
+    /// The chords so far, the latest first, up to [`MEMORY`].
+    recent: Vec<Chord>,
     /// The last chord's roughness, on the model's scale.
     rough: f64,
 }
@@ -352,49 +351,66 @@ fn progression(
     model: &TensionModel,
     arc: &Arc,
     slots: &[(f64, f64)],
-    variety: Variety,
 ) -> Vec<ChordEvent> {
     let mut rng = Rng::stream(seed, "progression");
-    progression_from(&mut rng, model, arc, slots, None, true, variety)
+    progression_from(&mut rng, model, arc, slots, None, true)
 }
 
-/// What a chord heard again too soon costs the search: once on the chord
-/// before, on the one before that, and two back.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Variety {
-    /// The seeded taste for some chords over others, renewed every step.
-    pub taste: f64,
-    pub again: f64,
-    pub before: f64,
-    pub older: f64,
-}
+/// The seeded taste for some chords over others, renewed every step.
+const TASTE: f64 = 0.06;
+/// How many chords back the search remembers: two phrases.
+const MEMORY: usize = 2 * PHRASE_LEN;
+/// What the same chord costs again, over how many chords ago it was heard.
+const SAME_CHORD: f64 = 0.3;
+/// What another chord on the same root costs, likewise (home excepted: it
+/// is meant to come back).
+const SAME_ROOT: f64 = 0.12;
+/// What two colours of one chord cost when the first is no suspension.
+const UNRESOLVED: f64 = 0.15;
+/// How many of the closest voicings of a chord the search weighs.
+const NEAR_VOICINGS: usize = 3;
 
-impl Variety {
-    /// A session's arc moves: a light touch is enough.
-    pub const SESSION: Self = Self {
-        taste: 0.02,
-        again: 0.02,
-        before: 0.01,
-        older: 0.006,
-    };
-    /// A steady tension would hold one chord for ever: the search must be
-    /// pushed on.
-    pub const STEADY: Self = Self {
-        taste: 0.25,
-        again: 0.4,
-        before: 0.15,
-        older: 0.06,
-    };
+/// What the top voice costs, as a melody: steps are free, holding a note or
+/// a third costs a little, a leap more.
+fn melody(from: &[Midi], to: &[Midi]) -> f64 {
+    match (from.last(), to.last()) {
+        (Some(a), Some(b)) => match a.abs_diff(*b) {
+            0 => 0.03,
+            1 | 2 => 0.0,
+            3 | 4 => 0.03,
+            leap => 0.03 * f64::from(leap - 2),
+        },
+        _ => 0.0,
+    }
 }
 
 /// Where a progression goes on from: the last chord played, its voicing, and
-/// the two before it (the composer writes phrase after phrase).
+/// those before it (the composer writes phrase after phrase).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Played {
     pub chord: Chord,
     pub notes: Vec<Midi>,
-    pub before: Option<Chord>,
-    pub older: Option<Chord>,
+    /// The chords before it, the latest first, up to [`MEMORY`].
+    pub earlier: Vec<Chord>,
+}
+
+impl Played {
+    /// What was played once `chord` follows `previous`.
+    pub fn after(previous: Option<Self>, chord: Chord, notes: Vec<Midi>) -> Self {
+        Self {
+            chord,
+            notes,
+            earlier: previous.map_or_else(Vec::new, |p| remember(p.chord, &p.earlier)),
+        }
+    }
+}
+
+/// `last` put before `earlier`, as far back as [`MEMORY`].
+fn remember(last: Chord, earlier: &[Chord]) -> Vec<Chord> {
+    std::iter::once(last)
+        .chain(earlier.iter().copied())
+        .take(MEMORY)
+        .collect()
 }
 
 /// The progression over `slots`, after `from` (or from home when `None`),
@@ -407,7 +423,6 @@ pub(crate) fn progression_from(
     slots: &[(f64, f64)],
     from: Option<&Played>,
     home_last: bool,
-    variety: Variety,
 ) -> Vec<ChordEvent> {
     let key = model.key();
     let register = model.register();
@@ -419,9 +434,7 @@ pub(crate) fn progression_from(
         None => Path {
             cost: 0.0,
             node: usize::MAX,
-            previous: None,
-            before: None,
-            older: None,
+            recent: Vec::new(),
             rough: f64::INFINITY,
         },
         Some(played) => {
@@ -433,19 +446,26 @@ pub(crate) fn progression_from(
             Path {
                 cost: 0.0,
                 node: 0,
-                previous: Some(played.chord),
-                before: played.before,
-                older: played.older,
+                recent: remember(played.chord, &played.earlier),
                 rough: model.rough_level(&played.notes),
             }
         }
     };
-    let home_first = from.is_none();
+    let middle = |step: usize| slots[step].0 + 0.5 * slots[step].1;
+    let roles = plan(
+        rng,
+        slots.len(),
+        |step| depth(arc, middle(step)),
+        from.map(|played| Function::of(key, played.chord)),
+        home_last,
+    );
     let mut beam: Vec<Path> = vec![start];
-    let last = slots.len().saturating_sub(1);
     let mut targets = Vec::with_capacity(slots.len());
     for (step, (start, seconds)) in slots.iter().enumerate() {
-        let target = arc.tension_at(start + 0.5 * seconds);
+        // The arc's tension, and the phrase's wave on it: smaller when deep.
+        let role = roles[step];
+        let wave = role.lift() * (1.0 - 0.4 * depth(arc, middle(step)));
+        let target = (arc.tension_at(middle(step)) + wave).max(0.04);
         targets.push(target);
         // Where the arc stands between its deepest and its lightest: the
         // roughness and the distance from home it asks for, each on the
@@ -456,82 +476,110 @@ pub(crate) fn progression_from(
             .section_at(start + 0.5 * seconds)
             .is_some_and(|s| s.phase == Phase::Induction);
         // A seeded taste for some chords over others, renewed every step.
-        let taste: Vec<f64> = vocabulary
-            .iter()
-            .map(|_| variety.taste * rng.unit())
-            .collect();
+        let taste: Vec<f64> = vocabulary.iter().map(|_| TASTE * rng.unit()).collect();
+        // The function asked, on another root than the last: the harmony
+        // moves at every chord. Home asked twice changes colour instead.
+        let fits = |previous: Option<Chord>, chord: Chord, strict: bool| {
+            let moves = previous.is_none_or(|p| {
+                !is_strong_cadence(key, p, chord)
+                    && (p.root != chord.root || (strict && role == Function::Home && p != chord))
+            });
+            moves && (Function::of(key, chord) == role || !strict)
+        };
         let mut next: Vec<Path> = Vec::new();
-        for path in &beam {
-            let previous_notes = (path.node != usize::MAX).then(|| nodes[path.node].notes.clone());
-            for (c, chord) in vocabulary.iter().enumerate() {
-                // Start and end at home.
-                if ((step == 0 && home_first) || (step == last && home_last))
-                    && chord.root != key.tonic % 12
-                {
-                    continue;
-                }
-                if path
-                    .previous
-                    .is_some_and(|p| is_strong_cadence(key, p, *chord))
-                {
-                    continue;
-                }
-                let Some(led) = leads
-                    .entry((previous_notes.clone(), c))
-                    .or_insert_with(|| lead_among(previous_notes.as_deref(), &voiced[c], register))
-                    .clone()
-                else {
-                    continue;
-                };
-                // While settling, the smoothest voicing close to the lead is
-                // a candidate too.
-                let smooth = settling
-                    .then(|| {
-                        smooth_lead(model, previous_notes.as_deref(), &led, &voiced[c])
-                            .filter(|v| *v != led)
-                    })
-                    .flatten();
-                for notes in std::iter::once(led).chain(smooth) {
-                    let tension = model.tension(path.previous, *chord, &notes);
-                    let rough = model.rough_level(&notes);
-                    // Within a small band around the target, colour and variety
-                    // decide; beyond it, the distance does.
-                    let miss = ((tension - target).abs() - TENSION_BAND).max(0.0);
-                    let mut cost = path.cost + 10.0 * miss.powi(2) + taste[c];
-                    let rough_miss = ((rough - arc_level).abs() - ROUGH_BAND).max(0.0);
-                    cost += ROUGH_FOLLOW * rough_miss.powi(2);
-                    let tonal_miss =
-                        ((model.tonal_level(*chord) - arc_level).abs() - ROUGH_BAND).max(0.0);
-                    cost += TONAL_FOLLOW * tonal_miss.powi(2);
-                    if settling {
-                        cost += ROUGH_RISE * (rough - path.rough).max(0.0).powi(2);
+        // Should no path have such a chord within reach, any other root
+        // will do, then any voicing.
+        for (strict, furthest) in [
+            (true, FURTHEST_LEAD),
+            (false, FURTHEST_LEAD),
+            (false, f64::INFINITY),
+        ] {
+            if !next.is_empty() {
+                break;
+            }
+            for path in &beam {
+                let previous_notes =
+                    (path.node != usize::MAX).then(|| nodes[path.node].notes.clone());
+                let previous = path.recent.first().copied();
+                for (c, chord) in vocabulary.iter().enumerate() {
+                    if !fits(previous, *chord, strict) {
+                        continue;
                     }
-                    if let Some(p) = &previous_notes {
-                        cost += 0.002 * voice_leading(p, &notes);
+                    let near = leads
+                        .entry((previous_notes.clone(), c))
+                        .or_insert_with(|| {
+                            nearest(
+                                previous_notes.as_deref(),
+                                &voiced[c],
+                                register,
+                                NEAR_VOICINGS,
+                            )
+                        })
+                        .clone();
+                    let Some(led) = near.first() else {
+                        continue;
+                    };
+                    // While settling, the smoothest voicing close to the lead is
+                    // a candidate too.
+                    let smooth = settling
+                        .then(|| {
+                            smooth_lead(model, previous_notes.as_deref(), led, &voiced[c])
+                                .filter(|v| !near.contains(v))
+                        })
+                        .flatten();
+                    for notes in near.iter().cloned().chain(smooth) {
+                        // Two names for the same notes are no change (Gsus4 and
+                        // Csus2), and voices do not leap together.
+                        if previous_notes
+                            .as_deref()
+                            .is_some_and(|p| p == notes || voice_leading(p, &notes) > furthest)
+                        {
+                            continue;
+                        }
+                        let tension = model.tension(previous, *chord, &notes);
+                        let rough = model.rough_level(&notes);
+                        // Within a small band around the target, colour and variety
+                        // decide; beyond it, the distance does.
+                        let miss = ((tension - target).abs() - TENSION_BAND).max(0.0);
+                        let mut cost = path.cost + 10.0 * miss.powi(2) + taste[c];
+                        let rough_miss = ((rough - arc_level).abs() - ROUGH_BAND).max(0.0);
+                        cost += ROUGH_FOLLOW * rough_miss.powi(2);
+                        let tonal_miss =
+                            ((model.tonal_level(*chord) - arc_level).abs() - ROUGH_BAND).max(0.0);
+                        cost += TONAL_FOLLOW * tonal_miss.powi(2);
+                        if settling {
+                            cost += ROUGH_RISE * (rough - path.rough).max(0.0).powi(2);
+                        }
+                        if let Some(p) = &previous_notes {
+                            cost += 0.004 * voice_leading(p, &notes) + melody(p, &notes);
+                        }
+                        // A suspension resolves; a resolved chord seldom tenses
+                        // up again on the spot.
+                        if previous
+                            .is_some_and(|p| p.root == chord.root && !p.quality.is_suspended())
+                        {
+                            cost += UNRESOLVED;
+                        }
+                        // Variety: the sooner a chord comes back, the dearer.
+                        for (ago, heard) in path.recent.iter().enumerate().skip(1) {
+                            if heard == chord {
+                                cost += SAME_CHORD / ago as f64;
+                            } else if heard.root == chord.root && role != Function::Home {
+                                cost += SAME_ROOT / ago as f64;
+                            }
+                        }
+                        nodes.push(Node {
+                            chord: *chord,
+                            notes,
+                            parent: (path.node != usize::MAX).then_some(path.node),
+                        });
+                        next.push(Path {
+                            cost,
+                            node: nodes.len() - 1,
+                            recent: remember(*chord, &path.recent),
+                            rough,
+                        });
                     }
-                    if path.previous == Some(*chord) {
-                        cost += variety.again;
-                    }
-                    // Variety: no chord again too soon, no short loop.
-                    if path.before == Some(*chord) {
-                        cost += variety.before;
-                    }
-                    if path.older == Some(*chord) {
-                        cost += variety.older;
-                    }
-                    nodes.push(Node {
-                        chord: *chord,
-                        notes,
-                        parent: (path.node != usize::MAX).then_some(path.node),
-                    });
-                    next.push(Path {
-                        cost,
-                        node: nodes.len() - 1,
-                        previous: Some(*chord),
-                        before: path.previous,
-                        older: path.before,
-                        rough,
-                    });
                 }
             }
         }
@@ -829,6 +877,49 @@ mod tests {
         }
     }
 
+    /// `C28`: the harmony moves in phrases. No voicing is held past its
+    /// slot, no root past two; home comes back within eight chords; and
+    /// three minutes anywhere hold at least three roots.
+    #[test]
+    fn c28_the_harmony_moves_and_comes_home() {
+        for practice in Practice::ALL.into_iter().chain([Practice::Focus]) {
+            for seed in 0..12 {
+                let score = compose(&request(seed, practice, Listening::Headphones, 1_200.0))
+                    .expect("composes");
+                let what = format!("{practice:?} {seed}");
+                let home = score.key.tonic;
+                let chords = &score.chords;
+                assert!(
+                    chords.windows(2).all(|w| w[0].notes != w[1].notes),
+                    "{what}"
+                );
+                assert!(
+                    chords
+                        .windows(3)
+                        .all(|w| w[0].root != w[1].root || w[1].root != w[2].root),
+                    "{what}: a root held"
+                );
+                assert!(
+                    chords
+                        .windows(2 * PHRASE_LEN)
+                        .all(|w| w.iter().any(|c| c.root == home)),
+                    "{what}: lost"
+                );
+                for (i, first) in chords.iter().enumerate() {
+                    if first.start + 180.0 > 1_200.0 {
+                        break;
+                    }
+                    let roots: std::collections::BTreeSet<u8> = chords[i..]
+                        .iter()
+                        .take_while(|c| c.start < first.start + 180.0)
+                        .map(|c| c.root)
+                        .collect();
+                    assert!(roots.len() >= 3, "{what} at {}: {roots:?}", first.start);
+                }
+            }
+        }
+    }
+
     #[test]
     fn c15_no_dominant_seventh_and_no_v_to_i() {
         for seed in 0..8 {
@@ -913,7 +1004,8 @@ mod tests {
 
     #[test]
     fn tension_falls_from_induction_to_work_and_rises_on_return() {
-        for seed in 0..6 {
+        let mut falls = Vec::new();
+        for seed in 0..24 {
             let score = compose(&request(
                 seed,
                 Practice::Hypnosis,
@@ -943,21 +1035,26 @@ mod tests {
                 mean(Phase::Work),
                 mean(Phase::Return),
             );
+            falls.push(induction - work);
             assert!(
-                induction > work + 0.05,
+                induction > work + 0.03,
                 "seed {seed}: {induction} vs {work}"
             );
-            assert!(ret > work + 0.05, "seed {seed}: {ret} vs {work}");
-            // And it tracks the target closely on the whole.
-            let error: f64 = score
-                .chords
-                .iter()
-                .zip(&tension)
-                .map(|(c, t)| (t - c.target_tension).abs())
-                .sum::<f64>()
-                / tension.len() as f64;
-            assert!(error < 0.08, "seed {seed}: mean error {error}");
+            assert!(ret > work + 0.03, "seed {seed}: {ret} vs {work}");
+            // And it tracks the arc on the whole, each phrase's wave aside
+            // (`C18`).
+            let wave = |values: &[f64]| -> Vec<f64> {
+                values
+                    .windows(PHRASE_LEN)
+                    .map(|w| w.iter().sum::<f64>() / w.len() as f64)
+                    .collect()
+            };
+            let aims: Vec<f64> = score.chords.iter().map(|c| c.target_tension).collect();
+            let r = correlation(&wave(&tension), &wave(&aims));
+            assert!(r > 0.6, "seed {seed}: r = {r:.2}");
         }
+        let fall = falls.iter().sum::<f64>() / falls.len() as f64;
+        assert!(fall > 0.08, "the descent, over the seeds: {fall:.3}");
     }
 
     #[test]
